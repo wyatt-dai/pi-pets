@@ -20,27 +20,8 @@ const RECONNECT_MIN_MS = 400;
 const RECONNECT_MAX_MS = 6000;
 const SPAWN_EVERY_MS = 15000;
 
-/* The plugin host runs plugins in an Electron utility process whose environment is almost empty:
-   XDG_RUNTIME_DIR is not there, so falling back to os.tmpdir() put the socket at
-   /tmp/pi-pets-pet.sock while the pet listens in /run/user/<uid> — nothing ever connected and the
-   pet got no state (no cards, no task notices). Use the same rule the pet's launcher uses:
-   $XDG_RUNTIME_DIR, then /run/user/<uid>, and os.tmpdir() only when neither exists. */
-function runtimeDir() {
-  if (process.env.XDG_RUNTIME_DIR) return process.env.XDG_RUNTIME_DIR;
-  const uid = typeof process.getuid === "function" ? process.getuid() : null;
-  if (uid !== null && uid !== undefined) {
-    const candidate = `/run/user/${uid}`;
-    try {
-      if (fs.statSync(candidate).isDirectory()) return candidate;
-    } catch {
-      /* no per-user runtime directory on this system */
-    }
-  }
-  return os.tmpdir();
-}
-
 function socketPath() {
-  return path.join(runtimeDir(), "pi-pets-pet.sock");
+  return path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "pi-pets-pet.sock");
 }
 
 function petBinary() {
