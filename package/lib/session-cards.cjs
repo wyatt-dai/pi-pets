@@ -317,6 +317,9 @@ function createSessionCards(pi, options = {}) {
           at: card.startedAt,
         };
         if (card.kind) out.kind = card.kind;
+        // A finished turn stays unread until the user clicks the card (which opens its conversation
+        // and dismisses it) or closes it. Only the flag travels, never text.
+        if (card.kind && card.unread) out.unread = true;
         if (card.replyError) out.replyError = card.replyError;
         const queued = pending.get(card.sessionId);
         if (!card.kind && queued && queued.turnId === card.turnId) out.queued = true;
@@ -380,6 +383,7 @@ function createSessionCards(pi, options = {}) {
       card.text = oneLine(patch.text, BODY_LIMIT);
       card.textEn = oneLine(patch.textEn ?? patch.text, BODY_LIMIT);
       card.replyError = '';
+      card.unread = true;
       card.finishedAt = now();
       card.finishSeq = ++finishes;
       pruneTerminal();
@@ -430,6 +434,7 @@ function createSessionCards(pi, options = {}) {
     rememberDismissed(turnKey(sessionId, turnId));
     return { ok: true };
   }
+
 
   async function open(sessionId) {
     if (typeof sessionId !== 'string' || !cards.has(sessionId)) return fail('Unknown card');

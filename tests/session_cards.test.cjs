@@ -850,3 +850,60 @@ test('a click that lands before listOperations resolves waits for it and sends u
   assert.deepEqual(await pending, {ok:true});
   assert.deepEqual(calls,[{operation:'ui/newTask',args:[]}]);
 });
+
+function createCards() {
+  const { createSessionCards } = require('../package/lib/session-cards.cjs');
+  return createSessionCards({ plugin: { getManifest: () => ({ permissions: [] }) } });
+}
+
+test('a waiting turn is announced and a finished turn stays unread no matter which conversation is open', async (t) => {
+  const { events } = await load(t);
+  // 等待用户回答（ask/确认）本身就是提示：运行中的卡片不出，但 waiting 的要出。
+  const cards = createCards();
+  cards.start({ sessionId: 's1', turnId: 't1', title: '会话甲' });
+  assert.equal(cards.update('s1', 't1', { state: 'waiting', text: '等待用户', textEn: 'waiting for user' }), true);
+  const waiting = cards.snapshot()[0];
+  assert.equal(waiting.state, 'waiting');
+  assert.equal(waiting.kind, undefined);
+  assert.equal(waiting.text, '等待用户');
+
+  await events.emit('session:turnStarted', { sessionId: 's1', turnId: 't1' });
+  await events.emit('session:turnEnded', { sessionId: 's1', turnId: 't1', reason: 'completed' });
+  let state = await onPanelInvoke('pet.state');
+  const done = state.sessionCards.find((card) => card.sessionId === 's1');
+  assert.equal(done.kind, 'completed');
+  assert.equal(done.unread, true);
+
+  // 活动会话切换既不隐藏也不确认这张卡片：提示一直留到用户点击或关闭。
+  await events.emit('session:activated', { sessionId: 's1', projectPath: '/p' });
+  state = await onPanelInvoke('pet.state');
+  assert.equal(state.sessionCards.find((card) => card.sessionId === 's1').unread, true);
+  await events.emit('session:activated', { sessionId: 'other', projectPath: '/p' });
+  state = await onPanelInvoke('pet.state');
+  assert.equal(state.sessionCards.find((card) => card.sessionId === 's1').unread, true);
+
+  // 只有明确的关闭会移除它，并且记住这一轮不再出现。
+  assert.deepEqual(await onPanelInvoke('pet.dismissSession', { sessionId: 's1', turnId: 't1' }), { ok: true });
+  state = await onPanelInvoke('pet.state');
+  assert.equal(state.sessionCards.some((card) => card.sessionId === 's1'), false);
+  await events.emit('session:turnEnded', { sessionId: 's1', turnId: 't1', reason: 'completed' });
+  await events.emit('session:turnStarted', { sessionId: 's1', turnId: 't1' });
+  await tick();
+  state = await onPanelInvoke('pet.state');
+  assert.equal(state.sessionCards.some((card) => card.sessionId === 's1'), false);
+});
+
+test('a newer turn replaces the finished card and starts without an unread flag', async (t) => {
+  const { events } = await load(t);
+  await events.emit('session:turnStarted', { sessionId: 's1', turnId: 't1' });
+  await events.emit('session:turnEnded', { sessionId: 's1', turnId: 't1', reason: 'completed' });
+  let state = await onPanelInvoke('pet.state');
+  assert.equal(state.sessionCards.find((card) => card.sessionId === 's1').unread, true);
+  await events.emit('session:turnStarted', { sessionId: 's1', turnId: 't2' });
+  await tick();
+  state = await onPanelInvoke('pet.state');
+  const fresh = state.sessionCards.find((card) => card.sessionId === 's1');
+  assert.equal(fresh.turnId, 't2');
+  assert.equal(fresh.kind, undefined);
+  assert.equal(fresh.unread, undefined);
+});

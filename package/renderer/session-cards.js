@@ -1,8 +1,10 @@
 "use strict";
 
 /* Pi Pets · session cards ---------------------------------------------------------------
-   The card stack lives inside #bubble.session-stack and owns that container whenever the host
-   publishes a sessionCards array. Cards are keyed by sessionId (one newest turn per session);
+   The card stack lives in its own container (#cards.session-stack) to the left of the pet and owns
+   that container whenever the host publishes a sessionCards array. The bubble above the pet keeps
+   its own rows (task line, delegation notice), so the two overlays never hide each other.
+   Cards are keyed by sessionId (one newest turn per session);
    their DOM nodes are reconciled in place, so a poll that only repeats or reorders the same
    snapshots never rebuilds a card, drops focus or touches an open reply editor.
 
@@ -474,6 +476,11 @@ window.SessionCards = (() => {
       el.dataset.state = typeof card.state === "string" ? card.state : "";
       if (card.kind) el.dataset.kind = card.kind;
       else delete el.dataset.kind;
+      // Unread marks a finished card that is still waiting for the user to click it. Only the host
+      // decides when it ends (dismissed, opened, or that session became the active conversation),
+      // so hovering or focusing never changes it and the same paint never rebuilds the node.
+      if (card.kind && card.unread === true) el.dataset.unread = "1";
+      else if (el.dataset.unread) delete el.dataset.unread;
       el.style.setProperty("--sc-index", String(index));
       el.style.setProperty("--sc-z", String(1000 - index));
 
@@ -579,10 +586,6 @@ window.SessionCards = (() => {
         root.setAttribute("aria-label", t("stackLabel"));
         root.removeAttribute("aria-live");
         root.removeAttribute("aria-atomic");
-        for (const id of ["bubbleLead", "bubbleText", "delegation"]) {
-          const node = document.getElementById(id);
-          if (node) node.hidden = true;
-        }
         stack.hidden = cards.length === 0;
       } else {
         delete root.dataset.mode;
@@ -796,6 +799,14 @@ window.SessionCards = (() => {
           errors.delete(card.sessionId);
           paint();
         }
+        // Jumping into the conversation clears a finished notice: the card is dismissed the moment
+        // the host accepted the open. A waiting card is deliberately left alone: the user still has
+        // to answer inside the conversation, and the turn stays tracked so a later completion the
+        // user is no longer watching still raises its own card.
+        if (card.kind) {
+          const live = cards.find((item) => item.sessionId === card.sessionId && item.turnId === card.turnId);
+          if (live) void dismissCard(live);
+        }
         return;
       }
       errors.set(card.sessionId, {
@@ -909,7 +920,12 @@ window.SessionCards = (() => {
         return;
       }
       active = true;
-      const incoming = feed.cards.filter(isCard);
+      // Only notices that need the user are shown: a finished turn to inspect, or a turn waiting for
+      // an answer. A turn that is merely running raises no card, so live checklist numbers and
+      // progress lines never turn into a "still working" prompt.
+      const incoming = feed.cards
+        .filter(isCard)
+        .filter((card) => card.kind || card.state === "waiting");
       for (const key of [...dismissed]) {
         if (!incoming.some((card) => turnKey(card.sessionId, card.turnId) === key)) dismissed.delete(key);
       }

@@ -4,6 +4,7 @@ const { fromCode, fromZip, petIdentity } = require("./lib/import.cjs");
 const { createCatalog } = require("./lib/catalog.cjs");
 const { startTasks } = require("./lib/tasks.cjs");
 const { createSessionCards } = require("./lib/session-cards.cjs");
+const { openPosition } = require("./lib/position.cjs");
 const { fetchBytes } = require("./lib/transport.cjs");
 const { DEFAULT_PET, fetchDefaultPet } = require("./lib/default-pet.cjs");
 const { randomUUID } = require("node:crypto");
@@ -20,8 +21,8 @@ let library,
   pending,
   cards,
   generation = 0;
-let attached, visible, openRequest, handledRequest, panelSeen, opening, defaultStatus;
-let catalog, sidebarJob, communityJob, decodeTimer;
+let attached, visible, openRequest, handledRequest, panelSeen, opening, defaultStatus, detachedByUser, reviveTimer, reviveAttempts, loadedAt;
+let catalog, sidebarJob, communityJob, decodeTimer, position;
 let delegation = { running: null, notice: null };
 function inputBytes(base64) {
   if (
@@ -85,6 +86,20 @@ function applyDelegation(value) {
   }
   delegation = next;
 }
+/* One system notification per finished turn and per turn that starts waiting for the user. The
+   host's own task notification is suppressed while its window is focused, so this is what a user
+   still sees when PI Desktop sits behind another application or the pet window is hidden. Only the
+   short status line goes out, and a missing permission or a denied call degrades silently. */
+async function announce(value) {
+  const body = String((value && (value.text || value.textEn)) || "").trim();
+  if (!body) return;
+  try {
+    if (typeof pi?.ui?.showNativeNotification !== "function") return;
+    await pi.ui.showNativeNotification({ title: "Pi Pets", body: body.slice(0, 240) });
+  } catch {
+    /* notifications are best effort */
+  }
+}
 /* One window per request. ui.openPanel() always ends in existing.show()/existing.focus() for a
    window that is already there, so it is only called while no pet is running; a request that
    arrives while the pet is alive is delivered through pet.state instead. The SDK has no focus
@@ -139,7 +154,9 @@ async function seedDefault(epoch) {
 }
 async function onLoad() {
   generation++;
-  library = openLibrary(await pi.plugin.getDataPath());
+  const dataPath = await pi.plugin.getDataPath();
+  position = openPosition(dataPath);
+  library = openLibrary(dataPath);
   library.identifyCachedDefault(DEFAULT_PET);
   task = { state: "idle", text: "", at: 0 };
   delegation = { running: null, notice: null };
@@ -153,12 +170,23 @@ async function onLoad() {
   panelSeen = 0;
   opening = null;
   defaultStatus = null;
+  detachedByUser = false;
+  loadedAt = Date.now();
+  reviveAttempts = 0;
+  clearTimeout(reviveTimer);
+  reviveTimer = null;
   cards = createSessionCards(pi);
   await cards.ready();
   stop = await startTasks(
     pi,
     (value, kind) => {
       task = { ...value, kind, at: Date.now() };
+      // A system notification reaches the user on top of whatever window is in front, even when the
+      // pet window is hidden, covered or gone. It fires once for a terminal turn and once when a
+      // turn starts waiting for the user; running steps stay inside the pet only.
+      if (kind === "completed" || kind === "failed" || kind === "aborted" || value.state === "waiting") {
+        void announce(value);
+      }
     },
     applyDelegation,
     { cards },
@@ -176,6 +204,36 @@ async function onLoad() {
   });
   // Startup shows the pet without a book request.
   await openWindow();
+  // A dev (or automatic) reload can close the panel this load just asked for while the previous
+  // instance's window is still shutting down, leaving no pet on screen. When that happens no widget
+  // ever attaches, so ask the host for the window once more after a short grace period. A widget
+  // that did attach and was then hidden by its own hide button is never reopened here.
+  const loaded = generation;
+  // A development or automatic reload closes the panel right after this load has already asked
+  // for it (the host force-closes plugin panels once the reload finishes), so a pet that was up
+  // can end up with no window. Watch the widget's own 450 ms poll and ask the host again whenever
+  // no window is attached any more. A window the user hid or closed reports pet.detach and is
+  // never reopened, a minimized window keeps polling so it is left alone, and three consecutive
+  // failed attempts stop the watch.
+  const watchPanel = () => {
+    clearTimeout(reviveTimer);
+    reviveTimer = setTimeout(() => {
+      reviveTimer = null;
+      if (generation !== loaded || detachedByUser) return;
+      const alive = attached === true && panelSeen > 0 && Date.now() - panelSeen <= PANEL_LIVENESS_MS;
+      if (alive) {
+        watchPanel();
+        return;
+      }
+      if (reviveAttempts >= 3) return;
+      reviveAttempts += 1;
+      void openWindow().finally(() => {
+        if (generation === loaded) watchPanel();
+      });
+    }, 1200);
+    reviveTimer.unref?.();
+  };
+  watchPanel();
   if (pi.plugin.getManifest()?.permissions?.includes("net.fetch")) void seedDefault(generation);
 }
 async function onUnload() {
@@ -184,6 +242,8 @@ async function onUnload() {
     if (stop) await stop();
   } finally {
     clearTimeout(decodeTimer);
+    clearTimeout(reviveTimer);
+    reviveTimer = null;
     catalog = null;
     stop = null;
     library = null;
@@ -213,11 +273,21 @@ async function onPanelInvoke(channel, p = {}) {
     // duplicated: only the host can restore a pet, and it focuses whatever it restores.
     case "pet.open":
       return openWindow();
+    // Where the pet opens: the widget reads the stored point once at start and writes it back after
+    // the user drags it (and, on a first run, reports where it already is so that place is pinned).
+    // A payload with x/y stores it, an empty call reads it.
+    case "pet.position": {
+      if (!position) throw Error("Plugin is not ready");
+      if (p && (p.x !== undefined || p.y !== undefined)) return position.write(p);
+      return position.read();
+    }
     case "pet.attach": {
       panelSeen = Date.now();
       // The widget reports whether the window can actually be seen; a minimized or hidden window is
       // not a running pet, so the next request may ask the host to restore it.
       visible = p.visible !== false;
+      detachedByUser = false;
+      reviveAttempts = 0;
       // A window answers each request once. A reconnect of the same window replays an already
       // delivered request, so it must not pop the book again.
       const openBook = openRequest > handledRequest;
@@ -239,6 +309,9 @@ async function onPanelInvoke(channel, p = {}) {
       attached = false;
       visible = false;
       panelSeen = 0;
+      // A detach right after this load is the host force-closing the panel of a reload (that also
+      // fires pagehide); only a detach well after load is the user hiding or closing the pet.
+      detachedByUser = Date.now() - loadedAt > 3000;
       return true;
     case "pet.catalog": {
       const result = await catalog(p);

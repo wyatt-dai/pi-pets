@@ -874,3 +874,59 @@ test('cards show each session\'s own running subagent count and terminal notice 
   assert.equal(byId().b.text, '已开始\n2 个子代理运行中');
   await stop();
 });
+
+test('a pending question from the host turns the card into a waiting notice and back to running when answered', async () => {
+  const { pi, events } = fakeHost({ permissions: ['session.observe', 'desktop.control'] });
+  let pending = { asks: [{ id: 'q1' }], permissions: [] };
+  const invoked = [];
+  pi.desktop = {
+    listOperations: async () => ['agent/pendingInteractive'],
+    invoke: async (input) => {
+      invoked.push(input);
+      return pending;
+    },
+  };
+  const notices = [];
+  const cards = createSessionCards(pi);
+  const stop = await startTasks(pi, (notice, kind) => notices.push({ ...notice, kind }), () => {}, { pollMs: 40, cards });
+
+  await events.emit('session:turnStarted', { sessionId: 's', turnId: 't' });
+  assert.equal(await waitFor(() => cards.snapshot()[0]?.state === 'waiting'), true);
+  assert.equal(cards.snapshot()[0].text, '等待你回答');
+  assert.equal(cards.snapshot()[0].textEn, 'waiting for your answer');
+  assert.equal(notices.some((n) => n.state === 'waiting' && n.kind === 'waiting' && n.text === '本轮：等待你回答'), true);
+  assert.deepEqual(invoked[0], { operation: 'agent/pendingInteractive', args: [{ sessionId: 's' }] });
+
+  // A tool permission request uses the same waiting path with its own wording.
+  pending = { asks: [], permissions: [{ id: 'p1' }] };
+  assert.equal(await waitFor(() => cards.snapshot()[0]?.text === '等待你确认权限'), true);
+
+  // Resolving the request returns the card to running without another waiting notice.
+  pending = { asks: [], permissions: [] };
+  assert.equal(await waitFor(() => cards.snapshot()[0]?.state === 'running'), true);
+  assert.equal(cards.snapshot()[0].text, '继续执行');
+  assert.equal(notices.filter((n) => n.state === 'waiting').length, 2);
+
+  await stop();
+});
+
+test('a host without the pending-interactive operation stays silent and keeps running notices only', async () => {
+  const { pi, events } = fakeHost({ permissions: ['session.observe', 'desktop.control'] });
+  const invoked = [];
+  pi.desktop = {
+    listOperations: async () => ['session/open'],
+    invoke: async (input) => {
+      invoked.push(input);
+      return { asks: [{ id: 'nope' }], permissions: [] };
+    },
+  };
+  const notices = [];
+  const cards = createSessionCards(pi);
+  const stop = await startTasks(pi, (notice, kind) => notices.push({ ...notice, kind }), () => {}, { pollMs: 40, cards });
+  await events.emit('session:turnStarted', { sessionId: 's', turnId: 't' });
+  await pause(200);
+  assert.deepEqual(invoked, []);
+  assert.equal(cards.snapshot()[0].state, 'running');
+  assert.equal(notices.some((n) => n.state === 'waiting'), false);
+  await stop();
+});

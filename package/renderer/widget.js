@@ -1,6 +1,167 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const call = (channel, payload) => window.pluginBridge.invoke(channel, payload);
+
+/* The pet opens where the user left it. The host keeps one point (pet.position) in the plugin data
+   directory: ask for it once, hand it to PetFit, and report a new point after every drag. With
+   nothing stored yet the place the pet is in right now becomes the starting position. */
+let positionReady = false;
+/* The first pet.state has been painted, which includes the active pet's own sheet: the entrance
+   waits for it, because the drop is laid out from whatever geometry is measured when it starts and
+   a sheet that swapped in mid-air would leave the pet a few pixels off its resting place. */
+let stateReady = false;
+/* The page is created blank (html[data-pet-placing]) because the host builds the widget window in a
+   default place: nothing may be painted until the window is where the entrance wants it. */
+function unblank() {
+  document.documentElement.removeAttribute("data-pet-placing");
+}
+
+/* The entrance that lives in the window: the pet falls inside the crop box (which clips it, so its ear
+   tips enter first), squashes on landing and rebounds. Used when the window itself cannot travel from
+   the top of the screen. Geometry is frozen while a scaled drawing would measure wrong. */
+function playDropInWindow() {
+  unblank();
+  const figure = $("figure");
+  if (!figure || reduce.matches) return;
+  let frozen = false;
+  const settle = () => {
+    figure.classList.remove("pet-drop");
+    if (frozen) window.PetFit?.unfreeze?.();
+    frozen = false;
+  };
+  // A gesture already in flight owns the geometry: never hold it in place under a drag.
+  if (!drag) {
+    window.PetFit?.freeze?.();
+    frozen = true;
+  }
+  figure.classList.add("pet-drop");
+  const done = () => {
+    figure.removeEventListener("animationend", done);
+    settle();
+  };
+  figure.addEventListener("animationend", done);
+  setTimeout(done, 1200);
+}
+
+/* The landing squash after the window carried the pet down from the top of the screen: no translation
+   here, the shape only has to absorb the landing and settle. */
+function playLanding() {
+  const figure = $("figure");
+  if (!figure || reduce.matches) return;
+  let frozen = false;
+  const settle = () => {
+    figure.classList.remove("pet-land");
+    if (frozen) window.PetFit?.unfreeze?.();
+    frozen = false;
+  };
+  if (!drag) {
+    window.PetFit?.freeze?.();
+    frozen = true;
+  }
+  figure.classList.add("pet-land");
+  const done = () => {
+    figure.removeEventListener("animationend", done);
+    settle();
+  };
+  figure.addEventListener("animationend", done);
+  setTimeout(done, 900);
+}
+
+/* Same test the fitter uses: only a real native window gets a default placement that has to be
+   waited out. A plain tab (the hit-mask test page) is revealed at once. */
+function fitterWillOwn() {
+  if (window.PetFit?.enabled) return true;
+  if (!document.querySelector('meta[name="pi-pets-native-window"]')) return false;
+  if (typeof window.moveTo !== "function" || typeof window.resizeTo !== "function") return false;
+  if (!(Number(window.outerWidth) > 0 && Number(window.outerHeight) > 0)) return false;
+  return /Electron/i.test(window.navigator.userAgent || "") || !!window.petWindow || window.__PI_PETS_FIT_FIXTURE__ === true;
+}
+
+/* Pick the entrance once the pet has been placed: the window drops from the top of the screen (what
+   enters first is its bottom edge, i.e. the pet's feet) and the drawing squashes where it lands; when
+   that is not possible the drop happens inside the window instead, and reduced motion keeps only the
+   fade. Either way nothing is painted before the window is in position. */
+async function playEntrance() {
+  const fit = window.PetFit;
+  if (reduce.matches || !fitterWillOwn() || typeof fit?.dropFromTop !== "function") {
+    playDropInWindow();
+    return;
+  }
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  for (let i = 0; i < 30 && !fit.enabled; i += 1) await frame();
+  if (!fit.enabled) {
+    playDropInWindow();
+    return;
+  }
+  // The painted shape is decided by the first state (its sheet, its size); about a second is
+  // patience enough, and a state that never arrives still gets the entrance it always had.
+  for (let i = 0; i < 60 && !stateReady; i += 1) await frame();
+  const started = () => unblank();
+  const landed = () => playLanding();
+  window.addEventListener("pet-drop:start", started, { once: true });
+  window.addEventListener("pet-drop:land", landed, { once: true });
+  let ok = false;
+  try {
+    ok = await fit.dropFromTop(620);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    window.removeEventListener("pet-drop:start", started);
+    window.removeEventListener("pet-drop:land", landed);
+    playDropInWindow();
+  }
+}
+let pendingHome = null;
+window.addEventListener("pet-fit:home", (event) => {
+  const point = event?.detail;
+  if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+  // Until the stored point has been read, a reported one cannot be told apart from a startup
+  // default, so it is only remembered here and written once the read came back empty.
+  if (!positionReady) {
+    pendingHome = point;
+    return;
+  }
+  void call("pet.position", point).catch(() => {});
+});
+void (async () => {
+  // Never leave the pet hidden: a page without the host bridge (a plain tab, the hit-mask test page)
+  // and a slow or missing answer both reveal it, the slow case after a hard timeout.
+  if (!window.pluginBridge) {
+    unblank();
+    return;
+  }
+  // Nothing stays hidden: a slow or missing answer still lets the pet in after this.
+  setTimeout(unblank, 2000);
+  // A failed read is "unknown", never "nothing stored": pinning the current place over a point
+  // that only could not be read yet would lose the position the user had. Retry, then stay quiet.
+  let saved = null;
+  let known = false;
+  for (let attempt = 0; attempt < 3 && !known; attempt += 1) {
+    try {
+      saved = await call("pet.position");
+      known = true;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+  if (!known) {
+    unblank();
+    return;
+  }
+  const fit = window.PetFit;
+  const stored = saved && Number.isFinite(saved.x) && Number.isFinite(saved.y) ? saved : null;
+  if (stored) {
+    fit?.setHome?.(stored);
+    fit?.fit?.();
+  }
+  positionReady = true;
+  if (!stored) {
+    const point = pendingHome || fit?.homeNow?.();
+    if (point) void call("pet.position", point).catch(() => {});
+  }
+  await playEntrance();
+})();
 const copy = {
   en: {
     book: "Pet book",
@@ -107,6 +268,30 @@ const rows = {
   review: [8, 6],
   failed: [5, 8],
 };
+/* The resting pose follows what the user still has to act on, not the legacy task feed. A finished
+   turn only keeps the pet bouncing while its card is unread: once the card is confirmed (a click
+   opens the conversation and removes it) or closed, the pose settles back to idle, so a task state
+   that stays "review" forever can no longer keep the pet moving. A waiting card (a question or a
+   tool-permission request) outranks everything: it is the one thing the user has to answer. */
+function poseFromCards(cards) {
+  let waiting = false,
+    review = false,
+    failed = false,
+    running = false;
+  for (const card of Array.isArray(cards) ? cards : []) {
+    if (!card) continue;
+    if (card.state === "waiting") waiting = true;
+    else if (card.kind) {
+      if (card.unread !== true) continue; // a confirmed terminal card never drives the pose
+      if (card.kind === "failed") failed = true;
+      else review = true;
+    } else running = true;
+  }
+  if (waiting) return "waiting";
+  if (review) return "review";
+  if (failed) return "failed";
+  return running ? "running" : "idle";
+}
 /* Thumbnails read the same idle row/frame count as the dock sprite, cropped straight out of the
    pet's own sheet (row 0, 6 frames) so the gallery never needs a second atlas layout. */
 window.PetGallery?.configure({
@@ -672,8 +857,42 @@ function applySize(value) {
   // poll that only repeats the committed percentage stays silent.
   if (sizeApplied !== pct) {
     sizeApplied = pct;
+    snapDock();
     scheduleFit();
   }
+}
+/* The sheet is cropped with background-position, so one frame step has to land on whole device
+   pixels. With a fractional display scale (or a fractional --pet-size) it does not: the same frame
+   is then rasterised with a different subpixel phase on every tick, which the eye reads as a
+   permanent tremor even when all six frames of a row are identical. Rounding the painted dock to
+   whole device pixels per column (8) and per row (atlasRows) removes the phase shift. */
+function snapDock() {
+  const dock = $("petDock");
+  if (!dock) return;
+  dock.style.width = "";
+  dock.style.height = "";
+  const box = dock.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rows = Number.isFinite(atlasRows) && atlasRows > 1 ? atlasRows : 9;
+  const devW = Math.max(8, Math.round((box.width * dpr) / 8) * 8);
+  const devH = Math.max(rows, Math.round((box.height * dpr) / rows) * rows);
+  dock.style.width = `${devW / dpr}px`;
+  dock.style.height = `${devH / dpr}px`;
+}
+window.addEventListener("resize", snapDock);
+if (typeof window.matchMedia === "function") {
+  const watchDpr = () => {
+    const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    const onChange = () => {
+      snapDock();
+      scheduleFit();
+      watchDpr();
+    };
+    if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange, { once: true });
+    else if (typeof mq.addListener === "function") mq.addListener(onChange);
+  };
+  watchDpr();
 }
 async function writeSize(value) {
   const pct = clampSize(value);
@@ -869,11 +1088,12 @@ const NOTICE_STATES = new Set(["review", "failed", "idle"]);
 let bubbleShown = false,
   delegationShown = false,
   cardsMode = false;
-/* Session cards: whenever the host publishes sessionCards the card stack owns #bubble, so the old
-   task/delegation rows are suppressed instead of being stacked as a third line. Only a host that
-   does not send sessionCards at all keeps the legacy task bubble. */
+/* Session cards live in their own container to the LEFT of the pet (#cards). The bubble above the
+   pet keeps its original job for the task row and the delegation notice, so a subagent notice can
+   never take the place of the card the user has to act on. Only a host that does not publish
+   sessionCards at all keeps the legacy task bubble alone. */
 const sessionCards = window.SessionCards?.mount({
-  root: $("bubble"),
+  root: $("cards"),
   call: (channel, payload) => call(channel, payload),
   scheduleFit: () => scheduleFit(),
   onChange: (info) => syncSessionToggle(info),
@@ -917,7 +1137,7 @@ function syncSessionToggle(info) {
 $("sessionToggle").onclick = () => sessionCards?.toggle?.();
 // Both rows share one bubble container, so it stays open while either row has something to say.
 function syncBubble() {
-  if (cardsMode) return; // the card stack owns #bubble.hidden in this mode
+  if (cardsMode) return; // the card stack owns the notices in this mode
   $("bubble").hidden = !(bubbleShown || delegationShown);
 }
 function delegationText(item) {
@@ -1001,8 +1221,10 @@ async function render(s) {
   if ($("defaultStatus").textContent !== status) $("defaultStatus").textContent = status;
   $("defaultStatus").hidden = !status;
   $("bubbles").checked = s.bubbles;
-  if (s.task.state !== activeState) {
-    const next = Object.hasOwn(rows, s.task.state) ? s.task.state : "idle";
+  const cardFeed = Array.isArray(s.sessionCards) ? s.sessionCards : null;
+  const poseState = cardFeed ? poseFromCards(cardFeed) : s.task.state;
+  if (poseState !== activeState) {
+    const next = Object.hasOwn(rows, poseState) ? poseState : "idle";
     // Settling back into the idle loop is the one transition whose painted box has to be re-measured;
     // a working pose changes frames far too often to be a geometry event of its own.
     if (next === "idle" && activeState !== "idle") scheduleFit();
@@ -1018,11 +1240,11 @@ async function render(s) {
     navigation = {newTask, settings};
     renderShortcut();
   }
-  if (Array.isArray(s.sessionCards)) {
-    // Cards mode: the session stack owns #bubble. Old task/delegation rows are cleared and hidden
-    // so they never land under the cards as a third line; an empty array hides the stack and never
-    // revives a closed card through the legacy task row.
+  if (cardFeed) {
     cardsMode = true;
+    // The card stack already says everything the host publishes as cards, so the legacy rows above
+    // the pet are cleared and hidden again: the started/working task line and the delegation
+    // notice only repeat it, and a helper notice in particular must not compete with the cards.
     clearTimeout(bubbleTimer);
     bubbleTimer = null;
     clearTimeout(delegationTimer);
@@ -1032,8 +1254,9 @@ async function render(s) {
     $("bubbleLead").hidden = true;
     $("bubbleText").hidden = true;
     $("delegation").hidden = true;
+    $("bubble").hidden = true;
     sessionCards?.update({
-      cards: s.sessionCards,
+      cards: cardFeed,
       actions: s.sessionActions || {},
       bubbles: s.bubbles !== false,
     });
@@ -1093,7 +1316,9 @@ async function render(s) {
     atlas.hidden = built;
     sheetKey = key;
     frame = 0;
-    // A new sheet, or a switch back to the builtin drawing, is a new painted outline.
+    // A new sheet, or a switch back to the builtin drawing, is a new painted outline. The dock is
+    // re-snapped first: the row count decides how many device pixels one frame row may take.
+    snapDock();
     scheduleFit();
   }
 }
@@ -1167,6 +1392,7 @@ async function poll() {
       if (info.openBook) book(true);
     }
     await render(await call("pet.state"));
+    stateReady = true;
   } catch {
     $("connection").textContent = words.offline;
     $("connection").hidden = false;
@@ -1224,7 +1450,7 @@ else startGeometry();
 void poll();
 
 if (window.petWindow) {
-  const regions = ["figure", "rail", "bar", "bubble", "hint", "menu", "book"].map($);
+  const regions = ["figure", "rail", "bar", "bubble", "hint", "cards", "menu", "book"].map($);
   let frame = 0;
   let previous = "";
   /* One reflow per frame for every geometry event: a native resize, a PetFit pan of the window, a

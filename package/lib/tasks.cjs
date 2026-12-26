@@ -59,6 +59,18 @@ function hasTranscriptPermission(pi) {
   }
 }
 
+// Pending questions and tool-permission requests are readable through the host's read-only
+// desktop operation `agent/pendingInteractive` (desktop.control), never from the transcript: the
+// ask row only reaches the transcript after the user has already answered.
+function hasDesktopControl(pi) {
+  try {
+    return pi?.plugin?.getManifest?.()?.permissions?.includes('desktop.control') === true &&
+      typeof pi?.desktop?.invoke === 'function';
+  } catch {
+    return false;
+  }
+}
+
 function isPermissionDenied(error) {
   if (!error || typeof error !== 'object') return false;
   return error.code === 'PERMISSION_DENIED' || error.errorCode === 'PERMISSION_DENIED' ||
@@ -161,6 +173,13 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
   const progressDenied = new Set(); // sessions the host refused: other sessions keep reading
   const hostPollWall = new Map(); // sessionId -> wall time of the last host progress request
   let progressSupport = null;
+  // Pending interactive requests (ask / tool permission): one bounded read per active session on
+  // the shared tick. A refused session drops out; a host without the operation stays silent.
+  const canProbeInteractive = hasDesktopControl(pi);
+  const interactiveDenied = new Set(); // sessions whose probe was refused
+  const interactiveWall = new Map(); // sessionId -> wall time of the last probe
+  const interactiveState = new Map(); // sessionId -> 'ask' | 'permission' | ''
+  let interactiveSupport = null;
   if (typeof cards.setTodoProgress === 'function') cards.setTodoProgress(cardTodo);
   if (typeof cards.setRunningSubagents === 'function') cards.setRunningSubagents(cardRunning);
   if (typeof cards.setProgress === 'function') cards.setProgress(cardDelegation);
@@ -438,7 +457,70 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
   function needsPolling() {
     if (watchers.size > 0) return true;
     if (progressSessions.size > 0) return true;
+    if (canProbeInteractive && active.size > 0) return true;
     return [...active.values()].some((record) => record.anchorId && !record.anchorInvalid && !record.readDisabled);
+  }
+
+  function interactiveSupported() {
+    if (!canProbeInteractive || disposed || typeof cards.supports !== 'function') return Promise.resolve(false);
+    if (!interactiveSupport) {
+      interactiveSupport = Promise.resolve()
+        .then(() => cards.supports('agent/pendingInteractive'))
+        .then((value) => value === true)
+        .catch(() => false);
+    }
+    return interactiveSupport;
+  }
+
+  function pendingKind(result) {
+    const data = result && typeof result === 'object' && result.result && typeof result.result === 'object'
+      ? result.result : result;
+    const asks = Array.isArray(data?.asks) ? data.asks.length : 0;
+    const permissions = Array.isArray(data?.permissions) ? data.permissions.length : 0;
+    if (asks > 0) return 'ask';
+    if (permissions > 0) return 'permission';
+    return '';
+  }
+
+  /**
+   * Reads the host's pending interactive requests for one active session (read-only operation
+   * `agent/pendingInteractive`). When it reports a question or a tool-permission request, the
+   * running card turns into the waiting card and a notice goes out once per waiting episode; when
+   * the request is resolved the card returns to running without a new notice. A refused or
+   * unsupported host is silent and never retried.
+   */
+  async function pollInteractive(sessionId) {
+    if (disposed || !sessionId || interactiveDenied.has(sessionId)) return;
+    if (!(await interactiveSupported()) || disposed) return;
+    let result;
+    try {
+      result = await pi.desktop.invoke({ operation: 'agent/pendingInteractive', args: [{ sessionId }] });
+    } catch (error) {
+      if (isPermissionDenied(error)) interactiveDenied.add(sessionId);
+      return;
+    }
+    if (disposed) return;
+    if (isPermissionDenied(result)) {
+      interactiveDenied.add(sessionId);
+      return;
+    }
+    const next = pendingKind(result);
+    if ((interactiveState.get(sessionId) || '') === next) return;
+    interactiveState.set(sessionId, next);
+    for (const record of active.values()) {
+      if (record.sessionId !== sessionId || record.ending) continue;
+      if (next === record.waitingKind) continue;
+      record.waitingKind = next;
+      if (next === 'ask') {
+        cards.update(sessionId, record.turnId, { state: 'waiting', text: '等待你回答', textEn: 'waiting for your answer' });
+        send('waiting', `${taskName(record)}：等待你回答`, `${taskNameEn(record)}: waiting for your answer`, 'waiting');
+      } else if (next === 'permission') {
+        cards.update(sessionId, record.turnId, { state: 'waiting', text: '等待你确认权限', textEn: 'waiting for your approval' });
+        send('waiting', `${taskName(record)}：等待你确认权限`, `${taskNameEn(record)}: waiting for your approval`, 'waiting');
+      } else {
+        cards.update(sessionId, record.turnId, { state: 'running', text: '继续执行', textEn: 'resumed' });
+      }
+    }
   }
 
   /**
@@ -448,7 +530,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
    * and a failing read backs off inside pollWatcher.
    */
   function ensurePollTimer() {
-    if (!canReadTranscript || pollTimer || disposed) return;
+    if ((!canReadTranscript && !canProbeInteractive) || pollTimer || disposed) return;
     if (!needsPolling()) return;
     pollTimer = setInterval(() => {
       // Active main turns keep the production transcript cadence even when the test tick is
@@ -459,6 +541,19 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
             wall - record.lastPollWall >= activePollMinMs) void pollRecord(record);
       }
       for (const [sessionId, watcher] of [...watchers]) void pollWatcher(sessionId, watcher);
+      // Pending questions and tool permission requests: one bounded read per active session, so a
+      // turn that waits for the user is announced even though the transcript only records the ask
+      // after it has been answered.
+      if (canProbeInteractive) {
+        const seen = new Set();
+        for (const record of active.values()) {
+          if (record.ending || seen.has(record.sessionId)) continue;
+          seen.add(record.sessionId);
+          if (wall - (interactiveWall.get(record.sessionId) || 0) < activePollMinMs) continue;
+          interactiveWall.set(record.sessionId, wall);
+          void pollInteractive(record.sessionId);
+        }
+      }
       // Optional host progress shares this one bounded tick: at most one request per
       // session in flight, and only sessions that still have a card being followed.
       for (const sessionId of [...progressSessions]) {
@@ -747,6 +842,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
       scannedItems: [], scanCursor: null,
       sessionTitlePromise: null, pollPromise: null, seenTools: new Set(), startedNoticeSent: false,
       lastPollWall: 0,
+      waitingKind: '',
     };
     active.set(key, record);
     cards.start({ sessionId, turnId, title: record.title });
@@ -843,6 +939,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
       ['session:turnStarted', start],
       ['session:userMessagePersisted', userMessagePersisted],
       ['session:turnEnded', end],
+
     ]) {
       try {
         const subscription = on.call(pi.events, eventName, handler);
@@ -852,6 +949,20 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
         // Missing/revoked session.observe permission degrades to no task feed.
       }
     }
+  }
+
+  // A plugin that (re)loads while a turn is already running never saw that turn's start event.
+  // Adopt the active turn once, so a question or permission request asked later in the same turn
+  // still raises its waiting card and the transcript poll keeps following it.
+  if (typeof pi?.session?.getActive === 'function') {
+    Promise.resolve()
+      .then(() => pi.session.getActive())
+      .then((active) => {
+        const sessionId = typeof active?.sessionId === 'string' ? active.sessionId : '';
+        const turnId = typeof active?.activeTurn?.turnId === 'string' ? active.activeTurn.turnId : '';
+        if (!disposed && sessionId && turnId) start({ sessionId, turnId });
+      })
+      .catch(() => { /* no readable selection: only future turn starts are followed */ });
   }
 
   return async function stopTasks() {
@@ -876,6 +987,10 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     if (typeof cards.setTodoProgress === 'function') cards.setTodoProgress(null);
     if (typeof cards.setRunningSubagents === 'function') cards.setRunningSubagents(null);
     cards.clear();
+    interactiveDenied.clear();
+    interactiveWall.clear();
+    interactiveState.clear();
+    interactiveSupport = null;
     for (const remove of removers.splice(0)) {
       try { await remove(); } catch { /* host may have already removed the listener */ }
     }

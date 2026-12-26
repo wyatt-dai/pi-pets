@@ -67,6 +67,21 @@ window.PetFit = (() => {
   let roam = false; // the drag left the display this window is on
   let areaKey = ""; // the work area the clamp is following
   let mode = "above"; // where the bubble sits relative to the pet
+  // Where the user left the pet, without the room the left-side cards borrow. Keeping it apart from
+  // the applied position is what lets the pet step right for a card stack and step back afterwards.
+  let home = null;
+  // The point the host stored for this pet, and whether the user has already dragged it in this
+  // run (a drag then wins over the stored point). toldHome stops the same home being reported twice.
+  let savedHome = null;
+  let dragged = false;
+  let toldHome = null;
+  // The window origin this fitter last asked the host for. The renderer compares the real
+  // screenX/screenY against it before it reveals the pet, so nothing is painted while the window is
+  // still travelling from the host's default creation place to the pet's own spot.
+  let target = null;
+  // True while the launch drop is driving the window itself: settle() would otherwise pan the stage
+  // back to the resting place and cancel the fall.
+  let dropping = false;
 
   const shown = (id) => {
     const node = $(id);
@@ -114,7 +129,7 @@ window.PetFit = (() => {
     const hull = maskBox("all") || raw($("figure")) || raw($("petDock"));
     if (!hull) return null;
     const overlays = [];
-    for (const id of ["bubble", "hint"]) {
+    for (const id of ["bubble", "hint", "cards"]) {
       const b = raw($(id));
       if (b) overlays.push(local(b));
     }
@@ -206,6 +221,7 @@ window.PetFit = (() => {
     if (key === areaKey) return false;
     areaKey = key;
     roam = false;
+    home = null; // a new work area (another display) makes the current place the new home
     return true;
   }
 
@@ -229,13 +245,37 @@ window.PetFit = (() => {
     };
   }
 
+  /* The pet opens where the user left it: the saved point (or, on a first run, the place it is in
+     right now) is reported once so the host can store it as the starting position. */
+  function tellHome() {
+    if (!home) return;
+    const point = { x: Math.round(home.x), y: Math.round(home.y) };
+    if (toldHome && toldHome.x === point.x && toldHome.y === point.y) return;
+    toldHome = point;
+    window.dispatchEvent(new CustomEvent("pet-fit:home", { detail: point }));
+  }
+
   function desiredFor(m, a) {
-    const modelX = applied?.want.x ?? (num(window.screenX) + pan.x + m.origin.x + m.idle.x);
-    const modelY = applied?.want.y ?? (num(window.screenY) + pan.y + m.origin.y + m.idle.y);
-    return {
-      x: clamp(Math.round(modelX), a.left, Math.max(a.left, a.left + a.width - Math.ceil(m.idle.w))),
-      y: clamp(Math.round(modelY), a.top, Math.max(a.top, a.top + a.height - Math.ceil(m.idle.h))),
-    };
+    const vis = visible(m);
+    const hiX = Math.max(a.left, a.left + a.width - Math.ceil(m.idle.w));
+    const hiY = Math.max(a.top, a.top + a.height - Math.ceil(m.idle.h));
+    if (!home) {
+      home = savedHome
+        ? { x: Math.round(savedHome.x), y: Math.round(savedHome.y) }
+        : {
+            x: Math.round(applied?.want.x ?? (num(window.screenX) + pan.x + m.origin.x + m.idle.x)),
+            y: Math.round(applied?.want.y ?? (num(window.screenY) + pan.y + m.origin.y + m.idle.y)),
+          };
+      tellHome();
+    }
+    const restX = clamp(home.x, a.left, hiX);
+    const restY = clamp(home.y, a.top, hiY);
+    // A card stack opens to the left of the pet. The pet only steps right by the room that would
+    // otherwise fall off the left work-area edge, and it steps back to its home once the cards are
+    // gone: a click in the middle of a wide display moves nothing.
+    const borrow = Math.max(0, m.idle.x - vis.x);
+    const push = Math.max(0, borrow - (restX - a.left));
+    return { x: Math.min(hiX, restX + push), y: restY };
   }
 
   /* The crop box is mapped onto the window by a translate, so the pet keeps its place: a stage
@@ -344,6 +384,7 @@ window.PetFit = (() => {
       dy,
       origin: { x: originX, y: originY },
     };
+    target = { x: originX, y: originY };
     if (atSize(box.w, box.h)) {
       requested = [box.w, box.h];
       move(originX, originY);
@@ -360,7 +401,7 @@ window.PetFit = (() => {
   function settle() {
     clearTimeout(settleTimer);
     settleTimer = 0;
-    if (!enabled || fluid || !applied || roam) return;
+    if (!enabled || fluid || !applied || roam || dropping) return;
     const m = snapshot();
     if (!m) return;
     const st = applied;
@@ -458,7 +499,15 @@ window.PetFit = (() => {
     const m = lock;
     lock = null;
     roam = false;
-    if (m && applied) applied.want = desiredFor(m, area());
+    if (m && applied) {
+      // Dropping the pet is the user moving its home; a later left-side card still only borrows room.
+      if (Number.isFinite(applied.want?.x) && Number.isFinite(applied.want?.y)) {
+        home = { x: Math.round(applied.want.x), y: Math.round(applied.want.y) };
+        dragged = true;
+        tellHome();
+      }
+      applied.want = desiredFor(m, area());
+    }
     fit();
     schedule();
   }
@@ -540,7 +589,7 @@ window.PetFit = (() => {
     }
     // The bubble and the hint are re-measured on every text they really show (one fit per change,
     // throttled native resize below) and on their own visibility.
-    for (const id of ["bubble", "hint"]) {
+    for (const id of ["bubble", "hint", "cards"]) {
       const node = $(id);
       if (node) {
         observer.observe(node, {
@@ -754,6 +803,125 @@ window.PetFit = (() => {
     endDrag,
     dragTo,
     fit: () => fit(),
+    /* The stored starting point handed over by the renderer once it has been read from the host.
+       A drag in this run already owns the position, so a late answer never pulls the pet back. */
+    setHome(point) {
+      if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
+      savedHome = { x: Math.round(point.x), y: Math.round(point.y) };
+      if (dragged) return false;
+      home = { ...savedHome };
+      schedule();
+      return true;
+    },
+    homeNow() {
+      return home ? { x: Math.round(home.x), y: Math.round(home.y) } : null;
+    },
+    targetOrigin() {
+      return target ? { x: target.x, y: target.y } : null;
+    },
+    /* The launch drop. The window is first put one full window height above the top of the work area,
+       so what enters the screen first is its bottom edge — the pet's feet — and then it falls into its
+       resting origin under gravity. The window manager may clamp that start back onto the screen; the
+       fall then begins from wherever the window really ended up, which still reads as a drop.
+       Resolves false when there is no geometry to drop from. */
+    async dropFromTop(duration = 620) {
+      if (!enabled || fluid || !applied) return false;
+      const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      // The fall has to start on the geometry the pet is going to rest with, and then hold it: the
+      // crop box, the pan and the resting origin all come from the measured layout, and at startup
+      // that layout is still settling — the pet's sheet arrives over IPC, the dock is snapped to
+      // whole device pixels, the size is applied. A drop started on a stale fit lands a few pixels
+      // off its own resting place and is only corrected once the landing is over, which is the
+      // short slide that used to end the entrance. So the geometry is left free here, while the
+      // page is still blank, until it has held still for a quiet stretch; only then is it frozen
+      // for the fall.
+      let aligned = false;
+      let last = "";
+      let steady = 0;
+      for (let i = 0; i < 30; i += 1) {
+        const box = applied?.box;
+        if (!box) return false;
+        if (!atSize(box.w, box.h)) {
+          resizedAt = 0;
+          requested = [box.w, box.h];
+          try {
+            window.resizeTo(box.w, box.h);
+          } catch {
+            return false;
+          }
+          await frame();
+          continue;
+        }
+        fit(); // re-hug the crop box now that the client size is real
+        await frame();
+        settle(); // pan from the real window origin
+        const here = applied;
+        const sig = `${here.box.w}x${here.box.h}@${here.dx},${here.dy}@${here.origin.x},${here.origin.y}`;
+        const parked =
+          Math.abs(num(window.screenX) - here.origin.x) <= 1 &&
+          Math.abs(num(window.screenY) - here.origin.y) <= 1;
+        // The sheet, the dock snap and the size can all land a frame or two apart at startup, so a
+        // geometry has to hold still for a short quiet stretch, not just one frame, before the pet
+        // is allowed to fall with it.
+        steady = parked && sig === last ? steady + 1 : 0;
+        last = sig;
+        if (steady >= 5) {
+          aligned = true;
+          break;
+        }
+      }
+      if (!aligned) {
+        // No stable resting geometry: hand over to the in-window drop rather than fall with a pan
+        // that is still moving.
+        schedule();
+        return false;
+      }
+      // From here the geometry is held for the whole way down: the pan settled above stays
+      // painted, and the crop box is not re-hugged in mid-air.
+      dropping = true;
+      held += 1;
+      const a = area();
+      const resting = { x: applied.origin.x, y: applied.origin.y };
+      const tall = Math.max(1, Math.round(num(window.outerHeight, window.innerHeight)));
+      const wanted = a.top - tall - 8;
+      if (!(resting.y > wanted)) {
+        held = Math.max(0, held - 1);
+        dropping = false;
+        return false;
+      }
+      move(resting.x, wanted);
+      for (let i = 0; i < 20; i += 1) {
+        await frame();
+        if (Math.abs(num(window.screenY) - wanted) <= 1) break;
+      }
+      const from = Math.min(num(window.screenY, wanted), resting.y - 1);
+      window.dispatchEvent(new Event("pet-drop:start"));
+      const t0 = performance.now();
+      await new Promise((resolve) => {
+        const step = () => {
+          const p = Math.min(1, (performance.now() - t0) / duration);
+          move(resting.x, Math.round(from + (resting.y - from) * p * p));
+          if (p < 1) requestAnimationFrame(step);
+          else resolve();
+        };
+        requestAnimationFrame(step);
+      });
+      applied = { ...applied, origin: resting };
+      held = Math.max(0, held - 1);
+      dropping = false;
+      window.dispatchEvent(new Event("pet-drop:land"));
+      schedule();
+      return true;
+    },
+    /* The renderer plays a short entrance pop that scales the drawing: a scaled drawing measures
+       smaller, so geometry is held until it is over and only then re-measured once. */
+    freeze() {
+      held += 1;
+    },
+    unfreeze() {
+      held = Math.max(0, held - 1);
+      if (!held) schedule();
+    },
     get enabled() {
       return enabled && !fluid;
     },

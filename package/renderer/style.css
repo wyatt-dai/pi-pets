@@ -29,6 +29,84 @@
 header {
   -webkit-app-region: no-drag;
 }
+/* The host creates the widget window where it likes (the middle of the screen) and the pet is only
+   moved to its own last position a moment later; the page stays blank until that move happened and
+   then fades in, so the pet never flashes in its creation place. widget.js clears the attribute. */
+html[data-pet-placing="1"] body {
+  opacity: 0;
+}
+body {
+  transition: opacity 180ms ease-out;
+}
+/* Entrance: the pet drops into its place. It starts 118% of its own height above the figure, which
+   the crop box clips, so the ear tips enter first and grow downward; gravity accelerates the fall,
+   the landing squashes it (origin at the feet) and a short rebound settles it. Everything is in its
+   own size units, so it reads the same on any display or pet size. widget.js freezes the fitter for
+   the 760 ms it runs and removes the class afterwards, so it plays once per launch. */
+#figure.pet-drop {
+  animation: pet-drop 760ms both;
+  transform-origin: 50% 88%;
+}
+@keyframes pet-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(-118%) scale(0.96, 1.06);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.6);
+  }
+  14% {
+    opacity: 1;
+  }
+  50% {
+    transform: translateY(0) scale(1.13, 0.82);
+    animation-timing-function: cubic-bezier(0.2, 0.62, 0.3, 1);
+  }
+  66% {
+    transform: translateY(-3%) scale(0.97, 1.05);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.6);
+  }
+  80% {
+    transform: translateY(0) scale(1.05, 0.95);
+    animation-timing-function: ease-out;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #figure.pet-drop {
+    animation: none;
+  }
+}
+/* Landing squash for the window drop (widget-fit.js moves the window itself, so this only has to
+   absorb the impact and settle; no translation). Origin stays at the feet so the pet flattens against
+   the ground instead of shrinking. */
+#figure.pet-land {
+  animation: pet-land 460ms both;
+  transform-origin: 50% 88%;
+}
+@keyframes pet-land {
+  0% {
+    transform: scale(1.15, 0.80);
+    animation-timing-function: cubic-bezier(0.2, 0.62, 0.3, 1);
+  }
+  34% {
+    transform: translateY(-3%) scale(0.97, 1.05);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.6);
+  }
+  64% {
+    transform: scale(1.05, 0.95);
+    animation-timing-function: ease-out;
+  }
+  100% {
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #figure.pet-land {
+    animation: none;
+  }
+}
 html,
 body {
   background: transparent;
@@ -214,7 +292,8 @@ button {
 #atlas {
   background-repeat: no-repeat;
   background-size: 800% 900%;
-  image-rendering: pixelated;
+  /* 图集是 192x208 的精细画稿，不是像素画：pixelated 会把 1.5x 放大变成锯齿。 */
+  image-rendering: auto;
 }
 #moss {
   transform-origin: 50% 85%;
@@ -538,7 +617,7 @@ button:disabled {
   width: auto;
   max-width: 100%;
   aspect-ratio: 192 / 208;
-  image-rendering: pixelated;
+  image-rendering: auto;
 }
 .petMedia:is(svg) {
   aspect-ratio: 1 / 1;
@@ -633,9 +712,30 @@ html.pet-fit #stage.pet-below {
    top; a hovered or keyboard-focused card paints in front without moving. The container keeps
    10px of side room for the 20px overhanging close control, so the full card stack is 350px wide
    under PetFit and adapts to the viewport everywhere else. */
-#bubble.session-stack[data-mode="cards"] {
-  position: relative;
-  width: min(350px, 100%);
+/* The card stack is its own overlay beside the pet (#cards), so the bubble above it keeps the task
+   row and the delegation notice: the two can never take each other's place. */
+#cards {
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  translate: 0 -50%;
+  margin-right: 8px;
+  width: 350px;
+  z-index: 1200;
+}
+/* Without the native fitter there is no crop box to grow leftwards, so the stack falls back to
+   sitting above the pet like any other overlay. */
+html:not(.pet-fit) #cards {
+  right: auto;
+  left: 0;
+  top: auto;
+  bottom: 100%;
+  translate: none;
+  margin: 0 0 6px;
+  width: 100%;
+}
+#cards.session-stack[data-mode="cards"] {
+  width: 350px;
   max-width: none;
   max-height: none;
   overflow: visible;
@@ -647,10 +747,10 @@ html.pet-fit #stage.pet-below {
   box-shadow: none;
   text-align: start;
 }
-html.pet-fit #bubble.session-stack[data-mode="cards"] {
+html.pet-fit #cards.session-stack[data-mode="cards"] {
   width: 350px;
 }
-#bubble.session-stack[data-mode="cards"] .sc-stack {
+#cards.session-stack[data-mode="cards"] .sc-stack {
   position: relative;
   width: 100%;
   height: calc(56px + 28px * var(--sc-extra, 0));
@@ -661,7 +761,7 @@ html.pet-fit #bubble.session-stack[data-mode="cards"] {
   right: 18px;
   bottom: 6px;
   z-index: 1500;
-  color: #63686d;
+  color: #8a5b3c;
   font-size: 10px;
   line-height: 15px;
   white-space: nowrap;
@@ -681,22 +781,79 @@ html.pet-fit #bubble.session-stack[data-mode="cards"] {
   max-width: 100%;
   height: 56px;
   margin: 0;
-  border-radius: 28px;
-  background: #f4f4f3;
-  color: #14171a;
-  box-shadow:
-    0 6px 16px rgba(18, 26, 34, 0.16),
-    0 1px 3px rgba(18, 26, 34, 0.12);
+  /* Same sticker look as the built-in bubble (1.5px border, one squared corner pointing at the pet,
+     flat 2px drop shadow), but painted in the pet's own palette: cream paper, orange-brown edge,
+     deep orange-brown ink. States only shift within that warm range. */
+  border: 1.5px solid #e39a67;
+  border-radius: 14px 14px 4px 14px;
+  background: #fff1e2;
+  color: #7a3a22;
+  box-shadow: 0 2px #7a3a2233;
   text-align: start;
   transition: box-shadow 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* Every state stays inside the pet's warm range: waiting is the deepest amber, a finished turn is
+   the bright orange (with the breathing ring), a failure leans red-orange, and an aborted turn is
+   the palest cream. Nothing here introduces a second hue. */
+.session-card[data-state="waiting"] {
+  border-color: #d9822b;
+  background: #ffe7cc;
+  color: #7a3a22;
+  box-shadow: 0 2px #7a3a2233;
+}
+.session-card[data-kind="completed"] {
+  border-color: #e08b52;
+  background: #ffefe0;
+  color: #7a3a22;
+  box-shadow: 0 2px #7a3a2233;
+}
+.session-card[data-kind="failed"] {
+  border-color: #c0503a;
+  background: #ffe3d6;
+  color: #7a2418;
+  box-shadow: 0 2px #7a241833;
+}
+.session-card[data-kind="aborted"],
+.session-card[data-state="idle"]:not([data-kind]) {
+  border-color: #b99a85;
+  background: #f8f0e9;
+  color: #6b4a38;
+  box-shadow: 0 2px #6b4a3833;
 }
 .session-card[data-front="true"] {
   z-index: 1100;
 }
 .session-card:has(:focus-visible) {
   box-shadow:
-    0 0 0 2.5px #3d6ea6,
-    0 6px 16px rgba(18, 26, 34, 0.16);
+    0 0 0 2.5px #e08b52,
+    0 2px #7a3a2233;
+}
+/* A finished turn nobody has acknowledged yet: accent ring plus a soft pulse, so a task that
+   completed in another conversation stays noticeable until the user hovers the card or opens
+   that conversation. */
+.session-card[data-unread="1"] {
+  box-shadow:
+    0 0 0 2.5px #f0966455,
+    0 2px #7a3a2233;
+  animation: sc-unread 1.8s ease-in-out infinite;
+}
+@keyframes sc-unread {
+  50% {
+    box-shadow:
+      0 0 0 5px #f0966422,
+      0 2px #7a3a2233;
+  }
+}
+/* A turn waiting for the user (ask / confirmation): amber ring; hover never dismisses it. */
+.session-card[data-state="waiting"]:not([data-unread="1"]) {
+  box-shadow:
+    0 0 0 2.5px #d9822b55,
+    0 2px #7a3a2233;
+}
+@media (prefers-reduced-motion: reduce) {
+  .session-card[data-unread="1"] {
+    animation: none;
+  }
 }
 @keyframes sc-in {
   from {
@@ -726,7 +883,7 @@ html.pet-fit #bubble.session-stack[data-mode="cards"] {
   margin: 0;
   padding: 0 74px 0 16px;
   border: 0;
-  border-radius: 28px;
+  border-radius: 12px 12px 3px 12px;
   background: transparent;
   color: inherit;
   text-align: start;
@@ -771,23 +928,23 @@ div.sc-main {
   height: 10px;
 }
 .sc-icon[data-icon="completed"] {
-  background: #22a04a;
+  background: #c9713c;
 }
-.sc-icon[data-icon="failed"],
-.sc-icon[data-icon="aborted"] {
-  background: #d93a3a;
+.sc-icon[data-icon="failed"] {
+  background: #c0503a;
+}
+.sc-icon[data-icon="aborted"],
+.sc-icon[data-icon="idle"] {
+  background: #a8876f;
 }
 .sc-icon[data-icon="running"] {
-  background: #2f74d0;
+  background: #d98a4a;
 }
 .sc-icon[data-icon="waiting"] {
-  background: #b8862b;
+  background: #d9822b;
 }
 .sc-icon[data-icon="review"] {
-  background: #2a8a7a;
-}
-.sc-icon[data-icon="idle"] {
-  background: #7f868c;
+  background: #c9713c;
 }
 .sc-text {
   display: flex;
@@ -800,7 +957,7 @@ div.sc-main {
 .sc-title {
   display: block;
   overflow: hidden;
-  color: #121417;
+  color: inherit;
   font-size: 13px;
   font-weight: 700;
   line-height: 18px;
@@ -810,20 +967,24 @@ div.sc-main {
 .sc-status {
   display: block;
   overflow: hidden;
-  color: #63686d;
+  color: inherit;
+  opacity: 0.8;
   font-size: 11.5px;
   line-height: 15px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .sc-status[data-tone="error"] {
-  color: #b4232c;
+  color: #a8321f;
+  opacity: 1;
 }
 .sc-status[data-tone="queued"] {
-  color: #1f5fae;
+  opacity: 1;
+  font-weight: 600;
 }
 .sc-status[data-tone="progress"] {
-  color: #1f5fae;
+  opacity: 0.95;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 /* A card behind the front one only shows a 28px band carrying title and status on one row: the
@@ -911,16 +1072,16 @@ div.sc-main {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #3c4146;
+  color: inherit;
   transition:
     background-color 100ms cubic-bezier(0.2, 0.8, 0.2, 1),
     transform 100ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .sc-action:hover {
-  background: rgba(22, 27, 32, 0.09);
+  background: rgba(122, 58, 34, 0.12);
 }
 .sc-action:active {
-  background: rgba(22, 27, 32, 0.16);
+  background: rgba(122, 58, 34, 0.22);
   transform: scale(0.92);
 }
 .sc-action:focus-visible {
@@ -955,13 +1116,11 @@ div.sc-main {
   height: 20px;
   margin: 0;
   padding: 0;
-  border: 0;
+  border: 1.5px solid #7a3a22;
   border-radius: 50%;
-  background: #fff;
-  color: #3b4045;
-  box-shadow:
-    0 1px 4px rgba(10, 16, 22, 0.28),
-    0 0 0 1px rgba(10, 16, 22, 0.06);
+  background: #fff6ec;
+  color: #7a3a22;
+  box-shadow: 0 1px 2px #7a3a2233;
   opacity: 0;
   pointer-events: none;
   transition:
@@ -975,7 +1134,7 @@ div.sc-main {
   pointer-events: auto;
 }
 .sc-close:hover {
-  background: #eef0f1;
+  background: #ffe7cc;
 }
 .sc-close:active {
   transform: scale(0.9);
@@ -1005,7 +1164,7 @@ div.sc-main {
 .sc-editor[hidden] {
   display: none;
 }
-#bubble .sc-input {
+#cards .sc-input {
   grid-column: 1;
   grid-row: 1;
   width: 100%;
@@ -1014,22 +1173,24 @@ div.sc-main {
   margin: 0;
   padding: 0 2px;
   border: 0;
-  border-bottom: 1.5px solid #b9bec3;
+  border-bottom: 1.5px solid currentColor;
   border-radius: 0;
   background: transparent;
-  color: #121417;
+  color: inherit;
+  opacity: 0.95;
   font-size: 13px;
   line-height: 22px;
 }
-#bubble .sc-input:focus,
-#bubble .sc-input:focus-visible {
+#cards .sc-input:focus,
+#cards .sc-input:focus-visible {
   outline: none;
-  border-bottom-color: #3d6ea6;
+  border-bottom-color: currentColor;
+  opacity: 1;
 }
-#bubble .sc-input[readonly] {
-  color: #5a6066;
+#cards .sc-input[readonly] {
+  opacity: 0.7;
 }
-#bubble .sc-send {
+#cards .sc-send {
   grid-column: 2;
   grid-row: 1 / 3;
   align-self: center;
@@ -1041,47 +1202,50 @@ div.sc-main {
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #2f74d0;
-  color: #fff;
+  background: #7a3a22;
+  color: #fff6ec;
   transition:
     background-color 100ms cubic-bezier(0.2, 0.8, 0.2, 1),
     transform 100ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-#bubble .sc-send:hover:not(:disabled) {
-  background: #2662b3;
+#cards .sc-send:hover:not(:disabled) {
+  background: #96502f;
 }
-#bubble .sc-send:active:not(:disabled) {
+#cards .sc-send:active:not(:disabled) {
   transform: scale(0.92);
 }
-#bubble .sc-send:disabled {
+#cards .sc-send:disabled {
   opacity: 0.55;
   cursor: default;
 }
-#bubble .sc-send:focus-visible {
+#cards .sc-send:focus-visible {
   outline: 3px solid #3d6ea6;
   outline-offset: 1px;
 }
-#bubble .sc-send svg {
+#cards .sc-send svg {
   display: block;
   width: 14px;
   height: 14px;
 }
-#bubble .sc-note {
+#cards .sc-note {
   grid-column: 1 / -1;
   grid-row: 2;
   overflow: hidden;
   padding-right: 32px;
-  color: #6a6f74;
+  color: inherit;
+  opacity: 0.75;
   font-size: 10.5px;
   line-height: 15px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-#bubble .sc-note[data-tone="error"] {
-  color: #b4232c;
+#cards .sc-note[data-tone="error"] {
+  color: #a8321f;
+  opacity: 1;
 }
-#bubble .sc-note[data-tone="sending"] {
-  color: #1f5fae;
+#cards .sc-note[data-tone="sending"] {
+  opacity: 1;
+  font-weight: 600;
 }
 /* Hover-strip third button: up-chevron while the stack is open, bell + blue count when collapsed. */
 #petDock:hover #bar.has-sessions,
