@@ -85,6 +85,27 @@
         <output id="sizeValue" for="petSize">100%</output>
         <button id="resetSize" type="button" data-key="resetSize">Reset</button>
       </div>
+      <section id="memo" aria-labelledby="memoHeading">
+        <header id="memoHead">
+          <h2 id="memoHeading" data-key="memo">Memo</h2>
+          <span id="memoCount" role="status" aria-live="polite"></span>
+          <button id="memoClear" type="button" data-key="memoClear">Clear done</button>
+        </header>
+        <form id="memoForm">
+          <input
+            id="memoInput"
+            type="text"
+            maxlength="200"
+            autocomplete="off"
+            spellcheck="false"
+            aria-labelledby="memoHeading"
+            data-placeholder="memoPlaceholder"
+          />
+          <button id="memoAdd" type="submit" data-key="memoAdd">Add</button>
+        </form>
+        <ul id="memoList" aria-labelledby="memoHeading"></ul>
+        <p id="memoEmpty" data-key="memoEmpty">Nothing written down yet.</p>
+      </section>
       <ul id="petGrid"></ul>
       <label class="check"
         ><input type="checkbox" id="bubbles" checked /><span data-key="bubbles"

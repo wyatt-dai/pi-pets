@@ -570,6 +570,164 @@ button:disabled {
   transform-origin: 50% 92%;
   transition: transform 0.12s ease;
 }
+/* ---- Memo list: one card per entry, under the size row and above the pets ---------------------
+   Each entry is its own bordered card — checkbox, the line of text, a day stamp, a delete control —
+   so several entries read as several things instead of one paragraph. Unfinished entries stay on
+   top in the order they were written, finished ones are muted and struck through underneath. The
+   list scrolls inside its own box so the pet grid below stays in reach. */
+#memo {
+  margin: 6px 0 8px;
+  padding: 6px 8px 8px;
+  border: 1px solid #f0c9a8;
+  border-radius: 12px;
+  background: #fff8ef;
+}
+#memoHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#memoHead h2 {
+  margin: 0;
+  font-size: 0.92rem;
+  color: #8a4b18;
+  white-space: nowrap;
+}
+#memoCount {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: #a2703f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#memoClear {
+  flex: none;
+  padding: 1px 6px;
+  font-size: 0.74rem;
+  border: 1px solid #f0c9a8;
+  border-radius: 6px;
+  background: #fff;
+  color: #8a4b18;
+  cursor: pointer;
+}
+#memoClear:hover {
+  background: #ffeedd;
+}
+#memoForm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 0;
+  border: 0;
+}
+#memoForm input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+#memoAdd {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid #f0c9a8;
+  border-radius: 7px;
+  background: #ffd9b3;
+  color: #7a3f12;
+  cursor: pointer;
+}
+#memoAdd:hover {
+  background: #ffc999;
+}
+#memoList {
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  max-height: 156px;
+  overflow: auto;
+}
+.memoItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 5px;
+  border: 1px solid #f3d8bd;
+  border-radius: 8px;
+  background: #fff;
+}
+.memoItem input[type="checkbox"] {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: #d1741c;
+  cursor: pointer;
+}
+.memoText {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.86rem;
+  line-height: 1.3;
+  color: #4a2a0e;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.memoText:hover {
+  text-decoration: underline dotted #d79b63;
+}
+.memoEdit {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  padding: 1px 4px;
+  font-size: 0.86rem;
+  border: 1px solid #d1741c;
+  border-radius: 6px;
+  background: #fffdf8;
+  color: #4a2a0e;
+}
+.memoWhen {
+  flex: none;
+  padding-top: 1px;
+  font-size: 0.68rem;
+  color: #b08a63;
+  white-space: nowrap;
+}
+.memoRemove {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font-size: 0.95rem;
+  line-height: 1.1;
+  color: #b08a63;
+  cursor: pointer;
+}
+.memoRemove:hover {
+  background: #ffe2cf;
+  color: #8b3033;
+}
+.memoDone {
+  background: #f7f4ec;
+  border-color: #ece4d4;
+}
+.memoDone .memoText {
+  color: #a89b86;
+  text-decoration: line-through;
+}
+#memoEmpty {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: #b08a63;
+}
 #petGrid {
   list-style: none;
   display: grid;

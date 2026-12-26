@@ -201,6 +201,18 @@ const copy = {
     hideFailed: "Could not hide the panel.",
     drag: "Drag to move",
     pet: "Pet",
+    memo: "Memo",
+    memoAdd: "Add",
+    memoClear: "Clear done",
+    memoEmpty: "Nothing written down yet.",
+    memoPlaceholder: "What is still left to do?",
+    memoCountLeft: "{n} to do",
+    memoCountBoth: "{n} to do · {d} done",
+    memoEdit: "Click to edit",
+    memoRemove: "Delete",
+    memoToday: "today",
+    memoYesterday: "yesterday",
+    memoFull: "The memo list is full (200 entries).",
   },
   "zh-CN": {
     book: "宠物册",
@@ -240,6 +252,18 @@ const copy = {
     hideFailed: "未能隐藏浮窗。",
     drag: "拖动移动",
     pet: "宠物",
+    memo: "备忘录",
+    memoAdd: "添加",
+    memoClear: "清除已完成",
+    memoEmpty: "还没有记下什么。",
+    memoPlaceholder: "还有什么没做完？",
+    memoCountLeft: "未完成 {n}",
+    memoCountBoth: "未完成 {n} · 已完成 {d}",
+    memoEdit: "点击编辑",
+    memoRemove: "删除",
+    memoToday: "今天",
+    memoYesterday: "昨天",
+    memoFull: "备忘录已满（最多 200 条）。",
   },
 };
 const en = copy.en,
@@ -314,6 +338,10 @@ function locale(value) {
   document
     .querySelectorAll("[data-key]")
     .forEach((e) => (e.textContent = words[e.dataset.key]));
+  document
+    .querySelectorAll("[data-placeholder]")
+    .forEach((e) => (e.placeholder = words[e.dataset.placeholder] || ""));
+  memoPaint();
   renderShortcut();
   $("hide").title = words.hideButton;
   $("hide").setAttribute("aria-label", words.hideButton);
@@ -529,6 +557,7 @@ function book(open) {
   if (open) {
     menuClose(false);
     dragCancel();
+    void memoOpen();
   }
   // The host's settings call also moves and resizes this very window, so it is only used while no
   // other owner has the geometry; with PetFit the book is one more envelope change to re-measure.
@@ -548,6 +577,223 @@ function book(open) {
   const target = $(open ? "petSize" : "figure");
   if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
 }
+/* ---- Memo list in the pet book ----------------------------------------------------------- */
+/* What the user still has to do. The plugin keeps one list in its own data directory (memo.json)
+   and it is written the moment it changes, so unfinished entries are still there the next morning
+   whatever happened to Pi Desktop in between. One entry per row — checkbox, one line of text, a day
+   stamp — unfinished on top in the order they were written, finished settled underneath. Clicking
+   the text edits that entry in place; nothing is ever hidden from the user to look tidy. */
+const MEMO_MAX = 200;
+let memoItems = [];
+let memoLoaded = false;
+let memoBusy = false;
+let memoAgain = false;
+let memoEditing = "";
+
+function memoWhen(ms) {
+  const day = 86400000;
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const at = Number(ms) || 0;
+  if (at >= midnight) return words.memoToday;
+  if (at >= midnight - day) return words.memoYesterday;
+  const d = new Date(at);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/* Unfinished first in the order they were written, finished below newest-first: the top of the
+   list is exactly the "still to do" the user opens the pet for. */
+function memoOrder(items) {
+  const open = [],
+    done = [];
+  for (const item of items) (item.done ? done : open).push(item);
+  open.sort((a, b) => a.createdAt - b.createdAt);
+  done.sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+  return [...open, ...done];
+}
+
+function memoCountText(items) {
+  const left = items.filter((item) => !item.done).length;
+  const done = items.length - left;
+  if (!items.length) return "";
+  if (!done) return words.memoCountLeft.replace("{n}", String(left));
+  return words.memoCountBoth.replace("{n}", String(left)).replace("{d}", String(done));
+}
+
+function memoRemoveButton(item) {
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "memoRemove";
+  remove.textContent = "×";
+  remove.title = words.memoRemove;
+  remove.setAttribute("aria-label", words.memoRemove);
+  remove.addEventListener("click", () => {
+    memoEditing = "";
+    memoItems = memoItems.filter((entry) => entry.id !== item.id);
+    memoPaint();
+    memoPush();
+  });
+  return remove;
+}
+
+function memoRow(item) {
+  const li = document.createElement("li");
+  li.className = item.done ? "memoItem memoDone" : "memoItem";
+  li.dataset.id = item.id;
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  check.checked = item.done;
+  check.setAttribute("aria-label", item.text);
+  check.addEventListener("change", () => memoUpdate(item.id, { done: check.checked }));
+  const when = document.createElement("time");
+  when.className = "memoWhen";
+  when.dateTime = new Date(item.createdAt).toISOString();
+  when.textContent = memoWhen(item.createdAt);
+  if (memoEditing === item.id) {
+    // Editing in place: the row keeps its place in the list, Enter and leaving both save, Escape
+    // keeps the old text. Nothing is written for an unchanged or emptied entry.
+    const edit = document.createElement("input");
+    edit.className = "memoEdit";
+    edit.type = "text";
+    edit.maxLength = 200;
+    edit.value = item.text;
+    edit.autocomplete = "off";
+    edit.spellcheck = false;
+    edit.setAttribute("aria-label", words.memoEdit);
+    let settled = false;
+    const commit = () => {
+      if (settled) return;
+      settled = true;
+      const text = edit.value.replace(/\s+/g, " ").trim();
+      memoEditing = "";
+      if (!text || text === item.text) {
+        memoPaint();
+        return;
+      }
+      memoUpdate(item.id, { text });
+    };
+    edit.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        commit();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        settled = true;
+        memoEditing = "";
+        memoPaint();
+      }
+    });
+    edit.addEventListener("blur", commit);
+    li.append(check, edit, when, memoRemoveButton(item));
+    queueMicrotask(() => {
+      edit.focus({ preventScroll: true });
+      edit.select();
+    });
+    return li;
+  }
+  const text = document.createElement("button");
+  text.type = "button";
+  text.className = "memoText";
+  text.textContent = item.text;
+  text.title = words.memoEdit;
+  text.addEventListener("click", () => {
+    memoEditing = item.id;
+    memoPaint();
+  });
+  li.append(check, text, when, memoRemoveButton(item));
+  return li;
+}
+
+function memoPaint(note = "") {
+  const list = $("memoList");
+  if (!list) return;
+  const items = memoOrder(memoItems);
+  $("memoCount").textContent = note || memoCountText(items);
+  const left = items.filter((item) => !item.done).length;
+  $("memoClear").hidden = left === items.length;
+  $("memoClear").disabled = !items.length || left === items.length;
+  $("memoEmpty").hidden = items.length > 0;
+  list.replaceChildren(...items.map(memoRow));
+}
+
+/* One write at a time: a change made while a write is in flight is folded into a single more write
+   once that one answered, so the file always ends on the last state the user saw. */
+function memoPush() {
+  if (!window.pluginBridge) return;
+  if (memoBusy) {
+    memoAgain = true;
+    return;
+  }
+  memoBusy = true;
+  void call("pet.memo", { items: memoItems })
+    .catch(() => {})
+    .finally(() => {
+      memoBusy = false;
+      if (memoAgain) {
+        memoAgain = false;
+        memoPush();
+      }
+    });
+}
+
+function memoUpdate(id, patch) {
+  memoItems = memoItems.map((item) => {
+    if (item.id !== id) return item;
+    const next = { ...item, ...patch };
+    if (patch.done === true) next.doneAt = Date.now();
+    if (patch.done === false) next.doneAt = null;
+    return next;
+  });
+  memoPaint();
+  memoPush();
+}
+
+function memoAdd(raw) {
+  const text = String(raw || "").replace(/\s+/g, " ").trim().slice(0, 200);
+  if (!text) return false;
+  if (memoItems.length >= MEMO_MAX) {
+    memoPaint(words.memoFull);
+    return false;
+  }
+  const id = `m_${Date.now().toString(36)}_${Math.floor(Math.random() * 0xffffff).toString(36)}`;
+  memoItems = [...memoItems, { id, text, done: false, createdAt: Date.now(), doneAt: null }];
+  memoEditing = "";
+  memoPaint();
+  memoPush();
+  return true;
+}
+
+async function memoOpen() {
+  if (memoLoaded) {
+    memoPaint();
+    return;
+  }
+  try {
+    const list = await call("pet.memo");
+    memoItems = Array.isArray(list) ? list : [];
+    memoLoaded = true;
+  } catch {
+    /* No host to ask: the list still works on screen, it just cannot be stored until next time. */
+  }
+  memoPaint();
+}
+
+$("memoForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = $("memoInput");
+  if (memoAdd(input.value)) input.value = "";
+  input.focus({ preventScroll: true });
+});
+$("memoClear").addEventListener("click", () => {
+  const kept = memoItems.filter((item) => !item.done);
+  if (kept.length === memoItems.length) return;
+  memoItems = kept;
+  memoEditing = "";
+  memoPaint();
+  memoPush();
+});
+
 /* In-widget two-item action menu: replaces the native Window menu on the pet. */
 let menuAnchor = null;
 function menuPlace() {

@@ -5,6 +5,7 @@ const { createCatalog } = require("./lib/catalog.cjs");
 const { startTasks } = require("./lib/tasks.cjs");
 const { createSessionCards } = require("./lib/session-cards.cjs");
 const { openPosition } = require("./lib/position.cjs");
+const { openMemo } = require("./lib/memo.cjs");
 const { fetchBytes } = require("./lib/transport.cjs");
 const { DEFAULT_PET, fetchDefaultPet } = require("./lib/default-pet.cjs");
 const { randomUUID } = require("node:crypto");
@@ -22,7 +23,7 @@ let library,
   cards,
   generation = 0;
 let attached, visible, openRequest, handledRequest, panelSeen, opening, defaultStatus, detachedByUser, reviveTimer, reviveAttempts, loadedAt;
-let catalog, sidebarJob, communityJob, decodeTimer, position;
+let catalog, sidebarJob, communityJob, decodeTimer, position, memo;
 let delegation = { running: null, notice: null };
 function inputBytes(base64) {
   if (
@@ -156,6 +157,7 @@ async function onLoad() {
   generation++;
   const dataPath = await pi.plugin.getDataPath();
   position = openPosition(dataPath);
+  memo = openMemo(dataPath);
   library = openLibrary(dataPath);
   library.identifyCachedDefault(DEFAULT_PET);
   task = { state: "idle", text: "", at: 0 };
@@ -248,6 +250,7 @@ async function onUnload() {
     stop = null;
     library = null;
     cards = null;
+    memo = null;
     pending = null;
     job = null;
     opening = null;
@@ -280,6 +283,15 @@ async function onPanelInvoke(channel, p = {}) {
       if (!position) throw Error("Plugin is not ready");
       if (p && (p.x !== undefined || p.y !== undefined)) return position.write(p);
       return position.read();
+    }
+    // The pet book's memo list. A payload carrying the whole list stores it and answers with the
+    // cleaned list; an empty call reads what is stored (an empty list when nothing is there yet).
+    // Written the moment it changes, so unfinished entries survive a restart and are there the
+    // next morning whatever happened to the host.
+    case "pet.memo": {
+      if (!memo) throw Error("Plugin is not ready");
+      if (p && Array.isArray(p.items)) return memo.write(p.items);
+      return memo.read();
     }
     case "pet.attach": {
       panelSeen = Date.now();
