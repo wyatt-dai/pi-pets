@@ -28,7 +28,7 @@ function petBinary() {
   const candidates = [
     process.env.PI_PETS_PET_BIN,
     path.join(os.homedir(), ".local", "bin", "pi-pets-pet"),
-    path.join(os.homedir(), "workspace", "pi-pets-pet", "build", "pi-pets-pet"),
+    path.join(os.homedir(), "workspace", "pi-pets-pet", "electron", "pi-pets-pet"),
     "/usr/local/bin/pi-pets-pet",
     "/usr/bin/pi-pets-pet",
   ].filter(Boolean);
