@@ -6,7 +6,6 @@ const { startTasks } = require("./lib/tasks.cjs");
 const { createSessionCards } = require("./lib/session-cards.cjs");
 const { openPosition } = require("./lib/position.cjs");
 const { openMemo } = require("./lib/memo.cjs");
-const { createPetLink } = require("./lib/pet-link.cjs");
 const { fetchBytes } = require("./lib/transport.cjs");
 const { DEFAULT_PET, fetchDefaultPet } = require("./lib/default-pet.cjs");
 const { randomUUID } = require("node:crypto");
@@ -24,7 +23,7 @@ let library,
   cards,
   generation = 0;
 let attached, visible, openRequest, handledRequest, panelSeen, opening, defaultStatus, detachedByUser, reviveTimer, reviveAttempts, loadedAt;
-let catalog, sidebarJob, communityJob, decodeTimer, position, memo, link, linkTimer;
+let catalog, sidebarJob, communityJob, decodeTimer, position, memo;
 let delegation = { running: null, notice: null };
 function inputBytes(base64) {
   if (
@@ -188,22 +187,12 @@ async function onLoad() {
       // pet window is hidden, covered or gone. It fires once for a terminal turn and once when a
       // turn starts waiting for the user; running steps stay inside the pet only.
       if (kind === "completed" || kind === "failed" || kind === "aborted" || value.state === "waiting") {
-        // With the standalone pet attached it is the pet that shows the system notification; the
-        // host's own notification would be the same message a second time.
-        if (!link?.connected) void announce(value);
+        void announce(value);
       }
     },
     applyDelegation,
     { cards },
   );
-  // The standalone pet: it owns the desktop and the book, so when it answers on the socket this
-  // plugin's own widget window stays closed and the cards travel over the link instead.
-  link = createPetLink({ onAction: (action) => runPetAction(action) });
-  link.connect();
-  linkTimer = setInterval(() => {
-    if (link) link.push(petBridgeState());
-  }, 500);
-  linkTimer.unref?.();
   await pi.commands.register({
     id: NAME,
     title: "Open Pi Pets",
@@ -212,12 +201,11 @@ async function onLoad() {
       // created by this request has to see its own request on pet.attach, while a second run reaches
       // the running widget instead.
       openRequest++;
-      if (link?.connected) return;
       await openWindow(true);
     },
   });
-  // Startup shows the pet without a book request — unless the standalone pet is already up.
-  if (!(await link.ready(400))) await openWindow();
+  // Startup shows the pet without a book request.
+  await openWindow();
   // A dev (or automatic) reload can close the panel this load just asked for while the previous
   // instance's window is still shutting down, leaving no pet on screen. When that happens no widget
   // ever attaches, so ask the host for the window once more after a short grace period. A widget
@@ -263,101 +251,12 @@ async function onUnload() {
     library = null;
     cards = null;
     memo = null;
-    clearInterval(linkTimer);
-    linkTimer = null;
-    if (link) link.stop();
-    link = null;
     pending = null;
     job = null;
     opening = null;
     visible = false;
     panelSeen = 0;
     await pi.commands.unregister(NAME);
-  }
-}
-/* The pose the pet shows follows what is still pending, the same rule the widget uses. */
-function poseFromCards(list) {
-  let waiting = false,
-    review = false,
-    failed = false,
-    running = false;
-  for (const card of Array.isArray(list) ? list : []) {
-    if (!card) continue;
-    if (card.state === "waiting") waiting = true;
-    else if (card.kind) {
-      if (card.unread !== true) continue;
-      if (card.kind === "failed") failed = true;
-      else review = true;
-    } else running = true;
-  }
-  if (waiting) return "waiting";
-  if (review) return "review";
-  if (failed) return "failed";
-  return running ? "running" : "idle";
-}
-
-/* What the standalone pet needs to draw the same cards: the host's own snapshot, trimmed to what a
-   card shows and nothing else. No message text, no ids beyond the session the click has to name. */
-function petBridgeState() {
-  if (!cards || !library) return null;
-  const snapshot = cards.snapshot();
-  return {
-    cards: snapshot.map((card) => ({
-      sessionId: card.sessionId,
-      turnId: card.turnId,
-      title: String(card.title || ""),
-      text: String(card.textEn || card.text || ""),
-      state: card.state,
-      kind: card.kind || "",
-      unread: card.unread === true,
-      at: card.at || 0,
-      running: Number.isFinite(card.runningSubagents) ? card.runningSubagents : 0,
-    })),
-    mood: poseFromCards(snapshot),
-    bubbles: library.snapshot().bubbles !== false,
-    // The task the host last published: state, kind and the two text lines the bubble uses.
-    task: {
-      state: String(task?.state || "idle"),
-      kind: String(task?.kind || ""),
-      text: String(task?.text || ""),
-      textEn: String(task?.textEn || ""),
-      at: Number(task?.at || 0),
-    },
-  };
-}
-
-/* A click on a card in the standalone pet comes back here; it names a session the host must already
-   know, and the same handlers the widget's own cards use do the work. */
-async function runPetAction(action) {
-  if (!action || typeof action !== "object" || !library) return;
-  const op = String(action.op || "");
-  // Navigation from the pet (the gear and pencil in its bar, its menu): reuse the plugin's own
-  // handlers, so the host brings PI Desktop forward exactly as it would from the widget.
-  if (op === "settings" || op === "newTask") {
-    try {
-      await onPanelInvoke(op === "settings" ? "pet.openSettings" : "pet.newTask", {});
-    } catch {
-      /* best effort */
-    }
-    return;
-  }
-  const sessionId = String(action.sessionId || "");
-  const turnId = String(action.turnId || "");
-  if (!sessionId) return;
-  if (op === "reply") {
-    try {
-      await onPanelInvoke("pet.replySession", { sessionId, text: String(action.text || "") });
-    } catch {
-      /* the pet keeps its draft */
-    }
-    return;
-  }
-  const channel = op === "open" ? "pet.openSession" : op === "stop" ? "pet.stopSession" : op === "close" ? "pet.dismissSession" : "";
-  if (!channel) return;
-  try {
-    await onPanelInvoke(channel, { sessionId, turnId });
-  } catch {
-    /* the pet keeps its own copy of the list; the next poll corrects it */
   }
 }
 async function onPanelInvoke(channel, p = {}) {
