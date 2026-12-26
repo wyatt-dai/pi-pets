@@ -188,7 +188,9 @@ async function onLoad() {
       // pet window is hidden, covered or gone. It fires once for a terminal turn and once when a
       // turn starts waiting for the user; running steps stay inside the pet only.
       if (kind === "completed" || kind === "failed" || kind === "aborted" || value.state === "waiting") {
-        void announce(value);
+        // With the standalone pet attached it is the pet that shows the system notification; the
+        // host's own notification would be the same message a second time.
+        if (!link?.connected) void announce(value);
       }
     },
     applyDelegation,
@@ -313,6 +315,14 @@ function petBridgeState() {
     })),
     mood: poseFromCards(snapshot),
     bubbles: library.snapshot().bubbles !== false,
+    // The task the host last published: state, kind and the two text lines the bubble uses.
+    task: {
+      state: String(task?.state || "idle"),
+      kind: String(task?.kind || ""),
+      text: String(task?.text || ""),
+      textEn: String(task?.textEn || ""),
+      at: Number(task?.at || 0),
+    },
   };
 }
 
@@ -320,11 +330,29 @@ function petBridgeState() {
    know, and the same handlers the widget's own cards use do the work. */
 async function runPetAction(action) {
   if (!action || typeof action !== "object" || !library) return;
+  const op = String(action.op || "");
+  // Navigation from the pet (the gear and pencil in its bar, its menu): reuse the plugin's own
+  // handlers, so the host brings PI Desktop forward exactly as it would from the widget.
+  if (op === "settings" || op === "newTask") {
+    try {
+      await onPanelInvoke(op === "settings" ? "pet.openSettings" : "pet.newTask", {});
+    } catch {
+      /* best effort */
+    }
+    return;
+  }
   const sessionId = String(action.sessionId || "");
   const turnId = String(action.turnId || "");
   if (!sessionId) return;
-  const channel =
-    action.op === "open" ? "pet.openSession" : action.op === "stop" ? "pet.stopSession" : action.op === "close" ? "pet.dismissSession" : "";
+  if (op === "reply") {
+    try {
+      await onPanelInvoke("pet.replySession", { sessionId, text: String(action.text || "") });
+    } catch {
+      /* the pet keeps its draft */
+    }
+    return;
+  }
+  const channel = op === "open" ? "pet.openSession" : op === "stop" ? "pet.stopSession" : op === "close" ? "pet.dismissSession" : "";
   if (!channel) return;
   try {
     await onPanelInvoke(channel, { sessionId, turnId });
